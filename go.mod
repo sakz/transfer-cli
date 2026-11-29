@@ -1,8 +1,18 @@
-module transfer-cli
+module github.com/sakz/transfer-cli
 
-go 1.14
+go 1.27.4
 
 require (
-	github.com/atotto/clipboard v0.1.2
-	github.com/cheggaaa/pb/v3 v3.0.5
+	github.com/atotto/clipboard v0.1.4
+	github.com/cheggaaa/pb/v3 v3.3.0
+)
+
+require (
+	github.com/VividCortex/ewma v1.2.0 // indirect
+	github.com/clipperhouse/uax29/v2 v2.2.0 // indirect
+	github.com/fatih/color v1.19.0 // indirect
+	github.com/mattn/go-colorable v0.1.16 // indirect
+	github.com/mattn/go-isatty v0.0.24 // indirect
+	github.com/mattn/go-runewidth v0.0.31 // indirect
+	golang.org/x/sys v0.49.0 // indirect
 )

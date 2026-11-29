@@ -1,65 +1,138 @@
 package main
 
 import (
+	"errors"
 	"fmt"
-	"github.com/atotto/clipboard"
-	"github.com/cheggaaa/pb/v3"
-	"io/ioutil"
-	"log"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/atotto/clipboard"
+	"github.com/cheggaaa/pb/v3"
 )
 
-var wg sync.WaitGroup
-
-const baseUrl = "http://tmp.o3o.top/"
+const baseURL = "https://tmp.o3o.top/"
 
 func main() {
-	if len(os.Args) < 2 {
-		log.Fatal("命令后面需要带上文件路径")
+	files := os.Args[1:]
+	if len(files) == 0 {
+		fmt.Fprintf(os.Stderr, "用法: %s 文件 [文件 ...]\n", filepath.Base(os.Args[0]))
+		os.Exit(1)
 	}
-	filenames := os.Args[1:]
-	wg.Add(len(filenames))
-	for _, value := range filenames {
-		go UploadFile(value)
+
+	errs := make([]error, len(files))
+	var total int64
+	for i, path := range files {
+		info, err := os.Stat(path)
+		if err != nil {
+			errs[i] = err
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			errs[i] = errors.New("不是普通文件")
+			continue
+		}
+		total += info.Size()
+	}
+
+	var bar *pb.ProgressBar
+	if total > 0 {
+		bar = pb.Full.Start64(total)
+	}
+
+	links := make([]string, len(files))
+	var wg sync.WaitGroup
+	for i, path := range files {
+		if errs[i] != nil {
+			continue
+		}
+		wg.Add(1)
+		go func(i int, path string) {
+			defer wg.Done()
+			links[i], errs[i] = uploadFile(path, bar)
+		}(i, path)
 	}
 	wg.Wait()
-	fmt.Println("全部上传完成")
+
+	if bar != nil {
+		bar.Finish()
+	}
+
+	var okLinks, failures []string
+	for i, path := range files {
+		if errs[i] != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", path, errs[i]))
+			continue
+		}
+		okLinks = append(okLinks, links[i])
+	}
+
+	if len(okLinks) > 0 {
+		// 无剪贴板的服务端环境会写入失败，静默忽略
+		if clipboard.WriteAll(strings.Join(okLinks, "\n")) == nil {
+			fmt.Println("链接已复制到剪切板：")
+		}
+		for _, link := range okLinks {
+			fmt.Println(link)
+		}
+	}
+
+	if len(failures) > 0 {
+		fmt.Fprintln(os.Stderr, "上传失败：")
+		for _, msg := range failures {
+			fmt.Fprintln(os.Stderr, "  "+msg)
+		}
+		os.Exit(1)
+	}
 }
 
-func UploadFile(filepath string) {
-	defer wg.Done()
-	sl := strings.Split(filepath, "/")
-	filename := sl[len(sl)-1]
-
-	file, err := os.Open(filepath)
+func uploadFile(path string, bar *pb.ProgressBar) (string, error) {
+	file, err := os.Open(path)
 	if err != nil {
-		log.Fatal("文件打开错误")
+		return "", err
 	}
 	defer file.Close()
-	url := baseUrl + filename
-	fileInfo, _ := os.Stat(filepath)
-	filesize := fileInfo.Size()
-	bar := pb.Full.Start64(filesize)
-	file2 := bar.NewProxyReader(file)
-	req, err := http.NewRequest(http.MethodPut, url, file2)
+
+	info, err := file.Stat()
 	if err != nil {
-		fmt.Println(err)
+		return "", err
 	}
-	client := &http.Client{}
-	res, err := client.Do(req)
+
+	var body io.Reader = file
+	if bar != nil {
+		body = bar.NewProxyReader(file)
+	}
+
+	endpoint := baseURL + url.PathEscape(filepath.Base(path))
+	req, err := http.NewRequest(http.MethodPut, endpoint, body)
 	if err != nil {
-		fmt.Println(filepath + "上传失败")
+		return "", err
 	}
-	bar.Finish()
-	defer res.Body.Close()
-	body, _ := ioutil.ReadAll(res.Body)
-	if err := clipboard.WriteAll(string(body)); err != nil {
-		// fmt.Println("链接复制失败")
-	} else {
-		fmt.Println("链接已复制到剪切板：")
+	req.ContentLength = info.Size()
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
 	}
-	fmt.Println(string(body))
+	defer resp.Body.Close()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if err != nil {
+		return "", err
+	}
+	link := strings.TrimSpace(string(data))
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if link == "" {
+			return "", fmt.Errorf("服务端返回 %s", resp.Status)
+		}
+		return "", fmt.Errorf("服务端返回 %s: %s", resp.Status, link)
+	}
+	if link == "" {
+		link = endpoint
+	}
+	return link, nil
 }
